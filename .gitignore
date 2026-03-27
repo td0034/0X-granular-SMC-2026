@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# macOS
+.DS_Store
+
+# Audio files (too large for git)
+*.m4a
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.pcm
+
+# Grain output directories (generated, can be large)
+*_grains/
+grains_out/
+entho_packed/
+
+# Binary manifests
+manifest.idx
+
+# Generated images
+tonnetz_grid.png
+waveform_with_grains.png
+
+# Web
+web/node_modules/
+web/dist/
+
+# LaTeX build artefacts
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.synctex*

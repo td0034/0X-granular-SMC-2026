@@ -1,0 +1,248 @@
+% -----------------------------------------------
+% Zero-Crossing Granular Synthesis — SMC 2026
+% -----------------------------------------------
+\documentclass{article}
+\usepackage{smc2026}
+\usepackage[caption=false, font=footnotesize]{subfig}
+\usepackage{paralist}
+\usepackage[figure,table]{hypcap}
+\usepackage[english]{babel}
+\usepackage{amsmath}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{booktabs}
+
+\def\papertitle{Lossless Zero-Crossing Granular Synthesis with Real-Time Diffusion Control and Cross-Synthesis}
+
+\author{\firstname{Tom}\lastname{Didiot-Cook} \orcid{0009-0007-2299-9846}$^{1}$}
+
+\affil{$^{1}$\institution{University of Bristol}\city{Bristol}\country{UK}}
+
+\completesetup
+
+\title{\papertitle}
+
+\begin{document}
+	\capstartfalse
+	\maketitle
+	\capstarttrue
+
+	\begin{abstract}
+		We present a granular synthesis technique that splits audio at rising zero-crossings to produce a signal-adaptive grain decomposition requiring no amplitude windowing. Grain boundaries naturally align with the signal's waveform cycles at near-zero amplitude, so grains can be concatenated directly without envelopes. A merge algorithm absorbs short segments to guarantee that every sample is preserved: concatenating grains in order exactly reproduces the original signal (SNR\,=\,$\infty$). Each grain's duration encodes a pitch via a logarithmic mapping to MIDI note numbers, yielding a harmonic palette intrinsic to the source recording. A real-time diffusion parameter continuously interpolates between faithful sequential playback (diffusion\,=\,0) and a dense granular cloud (diffusion\,=\,1). A dual-source cross-synthesis mode separates \emph{structure} (grain ordering) from \emph{corpus} (grain pool), enabling timbral transplantation between recordings via pitch-class matching. We map grain pitch classes onto a Tonnetz grid for real-time harmonic visualisation. An open-source Python toolkit and interactive web demo accompany this paper.
+	\end{abstract}
+
+	\noindent\textbf{Keywords:} granular synthesis, zero-crossing, lossless decomposition, diffusion, cross-synthesis, Tonnetz, Web Audio
+
+	\section{Introduction}\label{sec:introduction}
+
+	Granular synthesis, first theorised by Gabor~\cite{Gabor:1947} and developed by Xenakis~\cite{Xenakis:1971}, Truax~\cite{Truax:1988}, and Roads~\cite{Roads:2001}, decomposes audio into short segments (grains) that can be rearranged, layered, and transformed. The technique has become fundamental to musique concr\`{e}te and sound design, yet the standard approach of slicing audio into fixed-duration windows (typically 10--100\,ms) introduces inherent limitations. Fixed windows rarely align with the signal's natural periodicity, creating spectral discontinuities at grain boundaries that manifest as audible clicks unless mitigated by amplitude envelopes. These envelopes, in turn, destroy the signal at boundaries, making perfect reconstruction impossible.
+
+	Pitch-Synchronous Overlap-Add (PSOLA)~\cite{Moulines:1990} also segments audio at pitch-synchronous points for near-lossless processing, while overlap-add methods with appropriate window functions (e.g., Hann windows in the STFT) can achieve perfect reconstruction~\cite{Zoelzer:2011}. However, both require pitch estimation or fixed analysis parameters and are designed for time-stretching and pitch-shifting rather than granular decomposition into a recombinable grain pool.
+
+	Wishart's \emph{waveset} transformations~\cite{Wishart:1994, Wishart:1993} offered a signal-adaptive alternative by segmenting audio at zero-crossings. However, waveset methods define segments between \emph{all} zero-crossings (both rising and falling), yielding half-cycle segments. The Composers Desktop Project (CDP)~\cite{CDP:2023} implements waveset operations as offline batch transforms without real-time control. More recently, Sanfilippo~\cite{Sanfilippo:2019} explored zero-crossing granular processing in Faust with derivative analysis, but without systematic evaluation or a real-time diffusion continuum. Real-time granular environments such as SuperCollider's \texttt{GrainBuf} and Max/MSP granular objects provide performative control but rely on fixed-window segmentation. Schwarz's corpus-based concatenative synthesis~\cite{Schwarz:2006} selects units from a corpus by descriptor matching; our cross-synthesis mode follows a similar principle but uses zero-crossing grain duration as the sole descriptor, enabling a lightweight matching scheme without feature extraction.
+
+	We propose a method that addresses these limitations:
+	\begin{compactenum}
+		\item \textbf{Rising zero-crossings only}: segmenting at rising crossings produces full-cycle grains. For periodic and quasi-periodic signals, these align with natural waveform cycles; for noise or transient content, they provide signal-adaptive boundaries at near-zero amplitude.
+		\item \textbf{Lossless decomposition without windowing}: a merge algorithm absorbs short segments into neighbours rather than dropping them, and because boundaries occur at near-zero amplitude, no amplitude envelope is needed. The result is a grain set whose concatenation exactly reproduces the original signal.
+		\item \textbf{Duration-to-pitch mapping}: each grain's duration maps logarithmically to a MIDI note number, revealing a harmonic palette intrinsic to the source material.
+		\item \textbf{Real-time diffusion continuum}: a single parameter continuously interpolates between exact reconstruction and a dense granular cloud, enabling performative control.
+		\item \textbf{Dual-source cross-synthesis}: separating \emph{structure} (grain ordering) from \emph{corpus} (grain pool) enables timbral transplantation between recordings, matching grains by MIDI pitch class.
+		\item \textbf{Tonnetz visualisation}: grain pitch classes are mapped onto a Tonnetz grid~\cite{Euler:1739, Cohn:1997}, providing real-time harmonic feedback during playback.
+	\end{compactenum}
+
+	These contributions embody the theme of \emph{interplay}: the diffusion parameter mediates a continuum between faithful reproduction and granular abstraction, cross-synthesis enables timbral dialogue between distinct sound sources, and the Tonnetz visualisation closes a feedback loop between performer and system. Prior work on Tonnetz-based composition~\cite{DidiotCook:2025} informs the harmonic grid design.
+
+
+	\section{Method}\label{sec:method}
+
+	\subsection{Rising Zero-Crossing Detection}\label{subsec:zc}
+
+	Given a discrete audio signal $y[n]$, $n = 0, \ldots, N{-}1$, we detect rising zero-crossings: sample indices $n$ where $y[n] < 0$ and $y[n{+}1] \geq 0$. These points mark transitions from negative to non-negative amplitude, indicating the start of a new waveform cycle.
+
+	\begin{equation}
+		\mathcal{Z} = \{n : y[n] < 0 \;\wedge\; y[n{+}1] \geq 0\}
+		\label{eq:zc}
+	\end{equation}
+
+	This is computed in a single vectorised pass over the signal array, with $O(N)$ complexity.
+
+	\subsection{Segment Slicing and Merging}\label{subsec:merge}
+
+	The zero-crossing indices $\mathcal{Z} = \{z_0, z_1, \ldots, z_K\}$ partition the signal into segments that cover the entire waveform. A head segment $[0, z_0)$ is included if $z_0 > 0$, interior segments $[z_i, z_{i+1})$ for consecutive crossings, and a tail segment $[z_K, N)$ if $z_K < N$. This ensures no samples are lost.
+
+	Very short segments (e.g., from noise or high-frequency content) are merged with their neighbours via a two-pass algorithm. A minimum length threshold $\ell_{\min}$ (default: 32 samples) controls the granularity. The first pass accumulates consecutive segments until each merged segment reaches $\ell_{\min}$; the second pass ensures any remaining short segments at the end are absorbed. The result is a set of grains $\{g_0, g_1, \ldots, g_M\}$ whose concatenation exactly equals the original signal:
+
+	\begin{equation}
+		y[n] = g_0 \| g_1 \| \cdots \| g_M
+		\label{eq:reconstruct}
+	\end{equation}
+
+	\begin{figure}[t]
+		\centering
+		\includegraphics[width=\columnwidth]{figures/fig1_grain_boundaries.pdf}
+		\caption{Zero-crossing grain decomposition of an instrumental recording. Individual samples are shown as dots; rising zero-crossing boundaries are marked with~$\blacktriangle$. Each grain spans one waveform cycle, with sample count and corresponding MIDI pitch (with cents deviation) shown below. Shorter grains map to higher pitches (e.g., D\#6 at 39~samples) and longer grains to lower pitches (e.g., A\#4 at 103~samples).}
+		\label{fig:boundaries}
+	\end{figure}
+
+	\subsection{Duration-to-MIDI Mapping}\label{subsec:midi}
+
+	Each grain's sample count $L_i$ determines a duration $d_i = L_i / f_s$, where $f_s$ is the sample rate. We map this duration to a MIDI note number using a logarithmic relationship:
+
+	\begin{equation}
+		m_i = 60 + 12 \cdot \log_2\!\left(\frac{d_{\text{ref}}}{d_i}\right)
+		\label{eq:midi}
+	\end{equation}
+
+	where $d_{\text{ref}} = 0.00382$ seconds corresponds to MIDI~60 (middle~C, $1/261.626$\,Hz; the implementation uses the exact value $d_{\text{ref}} = 0.00382225643$\,s for cent-accurate tuning). Shorter grains yield higher pitches; longer grains yield lower pitches. The pitch class $\text{pc}_i = m_i \bmod 12$ provides a chromatic categorisation that maps naturally onto a Tonnetz grid.
+
+	\begin{figure}[t]
+		\centering
+		\includegraphics[width=\columnwidth]{figures/fig2_pitch_distribution.pdf}
+		\caption{Grain count distribution by MIDI note number for a 98.6\,s field recording (71\,856 grains). Bar colour indicates pitch class. The distribution peaks around F5--G\#5, reflecting the dominant spectral content of the source material.}
+		\label{fig:pitch}
+	\end{figure}
+
+	\subsection{Diffusion Continuum}\label{subsec:diffusion}
+
+	The diffusion parameter $\delta \in [0, 1]$ controls a continuum between faithful reproduction and granular cloud. The playback architecture comprises two layers:
+
+	\textbf{Backbone cursor.} A sequential cursor advances through grains in original order. At each grain boundary, with probability $\delta$, the cursor jumps by a random distance drawn from an exponential distribution $\text{Exp}(\lambda)$ where $\lambda = 1 + 10\delta$, capped at 10\% of the corpus length. The jump direction is bidirectional (equal probability forward or backward), preventing the cursor from racing to the end of the sequence. At $\delta = 0$, the cursor advances sequentially with no jumps, reproducing the original signal.
+
+	\textbf{Overlay cloud.} Grains from the neighbourhood of the cursor are spawned as overlays via a Poisson process with rate $r = r_0 (0.25 + 1.75\delta)$, where $r_0$ is a base rate. Each overlay receives a random equal-power stereo pan and a random gain drawn from a configurable range. The backbone and overlay are mixed with a linear crossfade:
+
+	\begin{equation}
+		\text{out} = (1 - \delta) \cdot \text{backbone} + \delta \cdot \text{overlay}
+		\label{eq:diffusion}
+	\end{equation}
+
+	At $\delta = 0$, only the backbone is heard (original signal). At $\delta = 1$, only the overlay cloud is heard. A soft limiter $\tanh(\cdot)$ prevents clipping.
+
+	\begin{figure}[t]
+		\centering
+		\includegraphics[width=\columnwidth]{figures/fig3_diffusion_continuum.pdf}
+		\caption{Waveform output at four diffusion levels for the same source recording. At $\delta = 0$ the original signal is faithfully reproduced. Increasing diffusion progressively dissolves temporal structure into a granular cloud while preserving harmonic content.}
+		\label{fig:diffusion}
+	\end{figure}
+
+	\subsection{Tonnetz Grid Mapping}\label{subsec:tonnetz}
+
+	The Tonnetz~\cite{Euler:1739, Cohn:1997} is a two-dimensional pitch space. We use axial hex coordinates where the $+q$ axis represents major thirds (+4 semitones) and the $+r$ axis represents perfect fifths (+7 semitones), mapping each grid cell to a MIDI note number:
+
+	\begin{equation}
+		m(q,r) = 4q + 7r
+		\label{eq:tonnetz}
+	\end{equation}
+
+	During playback, active grains highlight their corresponding cells on the Tonnetz, providing a real-time harmonic visualisation of the granular texture. Pitch classes are colour-coded using a hue wheel ordered by the circle of fifths.
+
+	\subsection{Dual-Source Cross-Synthesis}\label{subsec:cross}
+
+	A key affordance of the pitch-indexed grain decomposition is \emph{cross-synthesis}: one recording provides the \textbf{structure} (grain sequence and temporal ordering) while a separate recording provides the \textbf{corpus} (grain pool). The structure's grain sequence defines the rhythm, duration pattern, and pitch contour of the output; the corpus supplies the timbral material.
+
+	For each structure grain with MIDI pitch $m_s$, a corpus grain is selected via a four-tier matching hierarchy:
+	\begin{compactenum}
+		\item \textbf{Exact match}: a corpus grain with MIDI pitch $m_c = m_s$.
+		\item \textbf{Nearest pitch}: the closest available $m_c$ within $\pm 6$ semitones.
+		\item \textbf{Same pitch class}: any $m_c$ where $m_c \bmod 12 = m_s \bmod 12$.
+		\item \textbf{Global nearest}: the single closest $m_c$ in the entire corpus.
+	\end{compactenum}
+	Within each tier, grains are selected via round-robin to avoid repetition. The result is a new grain sequence that preserves the temporal and harmonic structure of one recording while replacing its timbral content with grains from another (Fig.~\ref{fig:cross}).
+
+	\begin{figure}[t]
+		\centering
+		\includegraphics[width=\columnwidth]{figures/fig_cross_synthesis.pdf}
+		\caption{Cross-synthesis at sample level. Top: structure source (instrumental recording) provides the grain ordering and pitch contour, with individual samples shown as dots. Bottom: each structure grain is replaced by a corpus grain (field recording) matched by MIDI pitch. The waveform shapes differ, effecting a timbral transplant, while pitch classes (colours) are preserved.}
+		\label{fig:cross}
+	\end{figure}
+
+
+	\section{Evaluation}\label{sec:evaluation}
+
+	\subsection{Reconstruction Fidelity}\label{subsec:null}
+
+	To verify lossless decomposition, we perform a null test: split a source file at rising zero-crossings with minimum segment length $\ell_{\min} = 32$, concatenate grains in order, and compute the signal-to-noise ratio (SNR) between the reconstruction and the original. Table~\ref{tab:null} reports results for five recordings spanning field recordings, speech, instrumental, and mixed sources. In all cases the difference signal is numerically zero, yielding SNR\,=\,$\infty$\,dB, confirming that the splitting and merging algorithm preserves every sample without exception.
+
+	\begin{table}[h]
+		\centering
+		\footnotesize
+		\caption{Null test results ($\ell_{\min} = 32$, 48\,kHz mono). All files achieve perfect reconstruction (SNR\,=\,$\infty$).}
+		\label{tab:null}
+		\begin{tabular}{lrrrr}
+			\toprule
+			Source & Dur (s) & Grains & $\bar{d}$ (ms) & Split (ms) \\
+			\midrule
+			ethnoGeneve     & 98.6 & 71\,856 & 1.37 & 58.3 \\
+			HestonAvenue    & 43.7 & 44\,127 & 0.99 & 41.5 \\
+			StMargaretsTer  & 90.6 & 32\,081 & 2.82 & 40.1 \\
+			Whistle         &  7.6 &  8\,009 & 0.95 & 23.7 \\
+			Reverbertable   & 17.8 & 11\,947 & 1.49 & 28.7 \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+
+	\subsection{Boundary Artefact Comparison}\label{subsec:boundary}
+
+	We compare boundary artefacts across three segmentation strategies: zero-crossing (ZC, no windowing), fixed-window rectangular (FW\textsubscript{R}, 1024 samples), and fixed-window with Hann envelope (FW\textsubscript{H}, 1024 samples, no overlap). For each boundary, we measure the \emph{boundary amplitude} (the mean absolute signal value at the cut point) and the \emph{energy discontinuity} (the RMS energy ratio across a 32-sample analysis window). For FW\textsubscript{H}, we also measure reconstruction SNR against the original signal. Table~\ref{tab:boundary} reports mean values across all boundaries in each file.
+
+	\begin{table}[h]
+		\centering
+		\footnotesize
+		\setlength{\tabcolsep}{3pt}
+		\caption{Three-way boundary comparison. ZC = zero-crossing (no window), FW\textsubscript{R} = fixed-window rectangular, FW\textsubscript{H} = fixed-window Hann. Both ZC and FW\textsubscript{R} achieve perfect reconstruction (SNR\,=\,$\infty$); only FW\textsubscript{H} degrades the signal.}
+		\label{tab:boundary}
+		\begin{tabular}{l@{\hskip 4pt}ccc@{\hskip 6pt}ccc@{\hskip 6pt}r}
+			\toprule
+			& \multicolumn{3}{c}{Bound.\ Ampl.} & \multicolumn{3}{c}{Energy Disc.} & SNR \\
+			\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-8}
+			Source & ZC & FW\textsubscript{R} & FW\textsubscript{H} & ZC & FW\textsubscript{R} & FW\textsubscript{H} & FW\textsubscript{H} \\
+			\midrule
+			ethnoGeneve     & .003 & .014 & .000 & .31 & .32 & .65 & 4.3 \\
+			HestonAvenue    & .013 & .036 & .000 & .34 & .41 & .68 & 4.2 \\
+			StMargaretsTer  & .003 & .037 & .000 & .44 & .64 & 1.14 & 4.2 \\
+			Whistle         & .019 & .064 & .000 & .13 & .16 & .32 & 4.3 \\
+			Reverbertable   & .010 & .031 & .000 & .52 & .56 & .95 & 4.3 \\
+			\bottomrule
+		\end{tabular}
+	\end{table}
+
+	Hann-windowed grains (FW\textsubscript{H}) achieve zero boundary amplitude by construction, confirming that windowing eliminates boundary clicks. However, this comes at significant cost: the Hann taper attenuates samples throughout each grain and creates energy dips at every boundary, resulting in 1.5--2$\times$ \emph{higher} energy discontinuity than unwindowed grains. More critically, Hann windowing without overlap reduces reconstruction fidelity to only 4.2--4.3\,dB SNR. Standard overlap-add (OLA) with 50\% overlap recovers perfect reconstruction via the constant-overlap-add property, but this produces an STFT decomposition rather than a granular one: grains cannot be independently reordered or recombined.
+
+	ZC segmentation achieves both low boundary amplitude (0.003--0.019) and perfect reconstruction (SNR\,=\,$\infty$), because boundaries are placed where the signal is naturally near zero rather than forced to zero by a window function. No windowing, overlap, or signal modification is required. A limitation of this evaluation is the small test corpus (five recordings on a single platform); broader evaluation across diverse source material remains for future work.
+
+	\subsection{Computational Cost}\label{subsec:cpu}
+
+	The zero-crossing detection and merging algorithm operates in a single vectorised pass ($O(N)$). Table~\ref{tab:null} reports splitting times on a laptop (Apple M1 Pro, Python/NumPy). The longest file (98.6\,s, 4.7\,M samples) splits in 58\,ms, corresponding to a throughput of approximately 81\,M\,samples/sec, over 1\,600$\times$ real-time at 48\,kHz. The JavaScript Web Worker implementation achieves comparable performance in the browser, splitting the same file in under 200\,ms. No FFT or overlap-add processing is required.
+
+
+	\section{Implementation}\label{sec:implementation}
+
+	The system is implemented as an open-source Python toolkit using NumPy for vectorised signal processing, \texttt{soundfile} for audio I/O, and \texttt{sounddevice} for real-time playback. A packed binary exporter targets the ESP32-S3 microcontroller platform for embedded granular playback.
+
+	An interactive web demo provides the full feature set in the browser. The audio engine uses the Web Audio API's AudioWorklet interface, which runs grain rendering in a dedicated real-time thread at 128-sample block boundaries, ensuring glitch-free playback. Zero-crossing splitting runs in a separate Web Worker to avoid blocking the UI during analysis. A streaming splitter enables live microphone recording with incremental grain extraction as audio arrives, allowing immediate playback of freshly captured material. The interface includes real-time Tonnetz and 88-key piano visualisations (Canvas 2D with DPR-aware rendering for retina displays), session persistence via ZIP export/import, and an undo system for non-destructive editing.
+
+	Source code and locally buildable demo:\\
+	\url{https://github.com/td0034/0X-granular-SMC-2026}\\
+	Hosted demo:\\
+	\url{https://granular-270882994369.us-central1.run.app/}
+
+
+	\section{Artistic Applications}\label{sec:artistic}
+
+	The technique has been applied to diverse source materials including speech, field recordings, and instrumental performances. At low diffusion ($\delta < 0.2$), the original recording remains intelligible with subtle textural variation. At moderate diffusion ($\delta \approx 0.5$), the source dissolves into a shimmering pointillist texture while retaining the harmonic character of the original. At high diffusion ($\delta > 0.8$), a dense, evolving cloud emerges whose pitch content reflects the spectral properties of the source.
+
+	The cross-synthesis mode opens further creative possibilities: using speech as the structure source and a musical recording as the corpus produces an output that follows the rhythmic cadence and pitch contour of speech but with an entirely different timbre. Conversely, using a melodic structure with a noisy corpus (e.g., field recordings) creates textural compositions whose harmonic movement is inherited from the melody.
+
+
+	\section{Conclusions and Future Work}\label{sec:conclusions}
+
+	We have presented a zero-crossing granular synthesis method that achieves lossless decomposition, signal-adaptive grain boundaries, a real-time diffusion continuum, and dual-source cross-synthesis via MIDI pitch matching. The integration with Tonnetz visualisation provides both analytical insight and harmonic feedback. The system foregrounds the \emph{interplay} between human intention and algorithmic process: the performer shapes the granular texture through diffusion control and source selection, while the pitch-indexed grain decomposition enables timbral dialogue between recordings.
+
+	A key limitation of this work is the absence of perceptual evaluation: the current metrics (SNR, boundary amplitude, energy discontinuity) characterise signal-level properties but do not directly measure perceived audio quality. Future work will address this through formal listening tests using the MUSHRA protocol to evaluate perceptual quality across the diffusion continuum. Additional directions include: a cellular automaton sequencer~\cite{Gardner:1970} operating over the Tonnetz grid for emergent melodic-harmonic generation, extending~\cite{DidiotCook:2025}; hardware implementation on the ESP32-S3 platform; and evaluation across a broader and more diverse corpus of source material.
+
+	% \begin{acknowledgments}
+	% \end{acknowledgments}
+
+	\bibliography{smc2026bib}
+
+\end{document}

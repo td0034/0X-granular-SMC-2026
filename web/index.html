@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Zero-Crossing Granular Synthesis</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Zero-Crossing Granular Synthesis</h1>
+    <p class="subtitle">Lossless signal-adaptive grain decomposition with real-time diffusion control</p>
+  </header>
+
+  <main>
+    <section id="drop-zone" class="panel">
+      <div class="source-mode">
+        <label><input type="checkbox" id="chk-same-source" checked> Use same file for Structure and Grains</label>
+      </div>
+
+      <div id="single-drop" class="drop-container">
+        <div id="drop-area" class="drop-target">
+          <p>Drop an audio file here or <label for="file-input" class="file-label">browse</label></p>
+          <input type="file" id="file-input" accept="audio/*" hidden>
+          <p class="hint">Supports WAV, MP3, OGG, FLAC</p>
+        </div>
+        <div id="file-info" class="hidden">
+          <span id="file-name"></span>
+          <span id="file-duration"></span>
+          <button id="btn-clear">Clear</button>
+        </div>
+        <div id="single-pitch-shift" class="pitch-shift-control hidden">
+          <label>Pitch:</label>
+          <input type="range" id="single-pitch-slider" min="-12" max="12" value="0" step="1">
+          <span id="single-pitch-value">0 st</span>
+        </div>
+        <div class="record-controls">
+          <button id="btn-record-single" class="btn-record">Record from Mic</button>
+          <button id="btn-stop-record-single" class="btn-stop-record" disabled>Stop</button>
+          <span id="record-status-single" class="record-status"></span>
+        </div>
+      </div>
+
+      <div id="dual-drop" class="drop-container dual hidden">
+        <div class="drop-col">
+          <h3>Structure</h3>
+          <div id="structure-drop-area" class="drop-target">
+            <p>Drop structure audio here or <label for="structure-file-input" class="file-label">browse</label></p>
+            <input type="file" id="structure-file-input" accept="audio/*" hidden>
+            <p class="hint">Provides playback order</p>
+          </div>
+          <div id="structure-file-info" class="hidden">
+            <span id="structure-file-name"></span>
+            <button id="btn-clear-structure" class="btn-small">x</button>
+          </div>
+          <div id="structure-pitch-shift" class="pitch-shift-control hidden">
+            <label>Pitch:</label>
+            <input type="range" id="structure-pitch-slider" min="-12" max="12" value="0" step="1">
+            <span id="structure-pitch-value">0 st</span>
+          </div>
+          <div class="record-controls">
+            <button id="btn-record-structure" class="btn-record">Record</button>
+            <button id="btn-stop-record-structure" class="btn-stop-record" disabled>Stop</button>
+            <button id="btn-rerecord-structure" class="btn-rerecord hidden">Re-record</button>
+            <span id="record-status-structure" class="record-status"></span>
+          </div>
+        </div>
+        <div class="drop-col">
+          <h3>Grains Corpus</h3>
+          <div id="corpus-drop-area" class="drop-target">
+            <p>Drop grain files here or <label for="corpus-file-input" class="file-label">browse</label></p>
+            <input type="file" id="corpus-file-input" accept="audio/*" multiple hidden>
+            <p class="hint">Accumulative — add multiple files</p>
+          </div>
+          <div id="corpus-file-list"></div>
+          <div id="corpus-summary" class="hidden">
+            <span id="corpus-total"></span>
+          </div>
+          <div class="record-controls">
+            <button id="btn-record-corpus" class="btn-record">Record</button>
+            <button id="btn-stop-record-corpus" class="btn-stop-record" disabled>Stop</button>
+            <span id="record-status-corpus" class="record-status"></span>
+          </div>
+          <div id="corpus-manage" class="corpus-manage hidden">
+            <button id="btn-corpus-clear-last" class="btn-small">Clear Last</button>
+            <button id="btn-corpus-clear-all" class="btn-small">Clear All</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="session-controls">
+        <button id="btn-download-session" class="hidden">Download Session (ZIP)</button>
+        <button id="btn-export-grains" class="hidden">Export Grains (ZIP)</button>
+        <button id="btn-export-master" class="hidden">Export Master</button>
+        <label class="file-label session-upload-label" for="session-upload-input">Upload Session (ZIP)</label>
+        <input type="file" id="session-upload-input" accept=".zip" hidden>
+        <span id="session-status"></span>
+      </div>
+    </section>
+
+    <section id="waveform-section" class="panel hidden">
+      <h2>Waveform &amp; Grain Boundaries</h2>
+      <canvas id="waveform-canvas" width="1200" height="200"></canvas>
+      <div class="waveform-controls">
+        <label>Zoom: <input type="range" id="zoom-slider" min="1" max="100" value="1"></label>
+        <label>Scroll: <input type="range" id="scroll-slider" min="0" max="1000" value="0"></label>
+      </div>
+      <h2>Live Output</h2>
+      <canvas id="output-canvas" width="1200" height="150"></canvas>
+    </section>
+
+    <section id="controls-section" class="panel hidden">
+      <h2>Playback Controls</h2>
+      <div class="controls-grid">
+        <div class="control-group">
+          <label for="diffusion-slider">Diffusion</label>
+          <input type="range" id="diffusion-slider" min="0" max="100" value="0" step="1">
+          <span id="diffusion-value">0.00</span>
+        </div>
+        <div class="control-group">
+          <label for="gain-slider">Gain</label>
+          <input type="range" id="gain-slider" min="0" max="100" value="80" step="1">
+          <span id="gain-value">0.80</span>
+        </div>
+        <div class="control-group">
+          <label for="rate-slider">Overlay Rate</label>
+          <input type="range" id="rate-slider" min="1" max="400" value="120" step="1">
+          <span id="rate-value">120</span>
+        </div>
+        <div class="control-group">
+          <label for="voices-slider">Max Voices</label>
+          <input type="range" id="voices-slider" min="1" max="256" value="128" step="1">
+          <span id="voices-value">128</span>
+        </div>
+        <div class="control-group">
+          <label for="filter-slider">Filter</label>
+          <input type="range" id="filter-slider" min="0" max="100" value="100" step="1">
+          <span id="filter-value">20k Hz</span>
+        </div>
+        <div class="control-group">
+          <label for="resonance-slider">Resonance</label>
+          <input type="range" id="resonance-slider" min="0" max="100" value="0" step="1">
+          <span id="resonance-value">0.71</span>
+        </div>
+        <div class="control-group">
+          <label for="reverb-slider">Reverb</label>
+          <input type="range" id="reverb-slider" min="0" max="100" value="0" step="1">
+          <span id="reverb-value">0%</span>
+        </div>
+      </div>
+      <div class="transport">
+        <button id="btn-play" disabled>Play</button>
+        <button id="btn-stop" disabled>Stop</button>
+        <button id="btn-undo" disabled>Undo</button>
+      </div>
+    </section>
+
+    <section id="viz-section" class="panel hidden">
+      <div class="viz-row">
+        <div class="viz-col viz-col-main">
+          <div class="piano-tuner-row">
+            <canvas id="piano-canvas" width="1200" height="90"></canvas>
+            <div id="note-display">
+              <div id="note-letter">--</div>
+              <div id="note-cents">--</div>
+            </div>
+          </div>
+          <canvas id="tonnetz-canvas" width="900" height="520"></canvas>
+        </div>
+        <div class="viz-col viz-col-stats">
+          <h2>Grain Statistics</h2>
+          <div id="stats-panel">
+            <div class="stat"><span class="stat-label">Grains:</span> <span id="stat-count">--</span></div>
+            <div class="stat"><span class="stat-label">Duration range:</span> <span id="stat-dur-range">--</span></div>
+            <div class="stat"><span class="stat-label">Mean duration:</span> <span id="stat-dur-mean">--</span></div>
+            <div class="stat"><span class="stat-label">MIDI range:</span> <span id="stat-midi-range">--</span></div>
+            <div class="stat"><span class="stat-label">Pitch classes:</span> <span id="stat-pc-count">--</span></div>
+            <div class="stat"><span class="stat-label">Active grain:</span> <span id="stat-active">--</span></div>
+          </div>
+          <h3>Duration Histogram</h3>
+          <canvas id="histogram-canvas" width="400" height="160"></canvas>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer>
+    <p>Companion demo for <em>Lossless Zero-Crossing Granular Synthesis</em> &mdash; SMC 2026</p>
+  </footer>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>
